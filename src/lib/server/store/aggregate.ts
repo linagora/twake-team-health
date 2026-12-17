@@ -1,7 +1,7 @@
 // Facts → report rows. This is where windows are applied: calendar-month
 // buckets for the trend series (whichever months resolveReportShape asks for,
 // which on a rolling selection includes the in-progress one) and rolling 30-day
-// windows for the headline/leaderboard numbers. Rows are zero-filled per (repo,
+// windows for the signals and the org-wide headline. Rows are zero-filled per (repo,
 // month), so an in-progress month with no activity yet reads as literal zeros
 // rather than as an absent bucket; callers that average or draw ratios have to
 // account for that. All classification happens here, at read time: the bug
@@ -18,7 +18,7 @@ import {
 } from '../github/metrics';
 import type { BugSignal } from '../github/stats';
 import { monthKey, monthEnd, monthStartMs, monthEndMs, type Month } from '../github/months';
-import { rollingWindows, dayOf, addDays, type MsWindow } from '../days';
+import { rollingWindows, type MsWindow } from '../days';
 import type { StoredRows, MemberRepoMonthRow, ReviewRepoMonthRow } from './assemble';
 import type {
 	FactBundle,
@@ -26,8 +26,6 @@ import type {
 	Repo,
 	RepoMonth,
 	RecentMember,
-	RecentRepo,
-	DailyCount,
 	WorkPattern,
 	Window30d,
 	WindowCounts,
@@ -260,13 +258,11 @@ export function buildStoredRows(bundle: FactBundle, opts: AggregateOptions): Sto
 	};
 }
 
-// --- rolling trailing-30d aggregation (headline + leaderboards) ---------------
+// --- rolling trailing-30d aggregation (signals + org-wide headline) -----------
 
 export type RecentActivity = {
 	window30d: Window30d;
 	recentMembers: RecentMember[];
-	recentRepos: RecentRepo[];
-	recentDaily: DailyCount[];
 	recentWorkPattern: WorkPattern[];
 };
 
@@ -310,9 +306,9 @@ export function aggregateRecent(
 		}
 		return r;
 	};
-	// Distinct repos each member committed to in the current window (breadth award),
-	// plus the local-time work pattern (weekend / late-night / active weeks) that
-	// feeds the rolling burnout signal.
+	// Distinct repos each member committed to in the current window, plus the
+	// local-time work pattern (weekend / late-night / active weeks) that feeds
+	// the rolling burnout signal.
 	const reposByMember = new Map<string, Set<string>>();
 	type WP = { commits: number; weekend: number; lateNight: number; weeks: Set<number> };
 	const wpByMember = new Map<string, WP>();
@@ -352,42 +348,6 @@ export function aggregateRecent(
 	}
 	for (const [login, set] of reposByMember) member(login).repos = set.size;
 
-	// Per-repo trailing-30d activity (current vs previous window) for the
-	// "most active repositories" list, so it stops summing calendar months.
-	const recentRepos: RecentRepo[] = repos.map((repo) => {
-		const key = rk(repo);
-		const rp = prs.filter((p) => rk(p) === key);
-		const ri = issues.filter((i) => rk(i) === key);
-		const rc = (w: MsWindow): WindowCounts => ({
-			created: rp.filter((p) => inWin(p.createdAt, w)).length,
-			merged: rp.filter((p) => inWin(p.mergedAt, w)).length,
-			issues: ri.filter((i) => inWin(i.createdAt, w)).length,
-			bugs: ri.filter((i) => inWin(i.createdAt, w) && isBug(i)).length,
-		});
-		return { owner: repo.owner, repo: repo.repo, current: rc(current), previous: rc(previous) };
-	});
-
-	// Daily headline counts across the whole 2N-day span (previous + current
-	// window), zero-filled so the sparkline is continuous.
-	const daily: DailyCount[] = [];
-	const dayIdx = new Map<string, number>();
-	for (let day = dayOf(new Date(previous.startMs)); day <= endDay; day = addDays(day, 1)) {
-		dayIdx.set(day, daily.length);
-		daily.push({ day, created: 0, merged: 0, bugs: 0 });
-	}
-	const bumpDay = (date: Date | null, field: 'created' | 'merged' | 'bugs') => {
-		if (!date) return;
-		const i = dayIdx.get(dayOf(date));
-		if (i !== undefined) daily[i][field] += 1;
-	};
-	for (const p of prs) {
-		bumpDay(p.createdAt, 'created');
-		bumpDay(p.mergedAt, 'merged');
-	}
-	for (const i of issues) {
-		if (isBug(i)) bumpDay(i.createdAt, 'bugs');
-	}
-
 	return {
 		window30d: {
 			current: counts(current),
@@ -395,8 +355,6 @@ export function aggregateRecent(
 			computedAt: generatedAt,
 		},
 		recentMembers: [...byMember.values()].sort((a, b) => b.commits - a.commits),
-		recentRepos,
-		recentDaily: daily,
 		recentWorkPattern: [...wpByMember.entries()].map(([author, wp]) => ({
 			author,
 			commits: wp.commits,

@@ -73,9 +73,8 @@ export type WorkPattern = {
 	activeWeeks: number[];
 };
 
-/** Headline counts over a rolling window (last N days). Same four measures the
- * overview hero shows, so it can read a full 30-day span instead of the
- * in-progress calendar month (which reads ~0 on the 1st). */
+/** Headline counts over a rolling window (last N days), which always spans the
+ * full N days where an in-progress calendar month reads ~0 on the 1st. */
 export type WindowCounts = {
 	created: number;
 	merged: number;
@@ -91,8 +90,8 @@ export type Window30d = {
 	computedAt: number | null;
 };
 
-/** One member's activity over the trailing 30 days, for leaderboards/KPIs that
- * must never collapse at a month boundary. */
+/** One member's activity over the trailing 30 days, for signals that must never
+ * collapse at a month boundary. */
 export type RecentMember = {
 	login: string;
 	commits: number;
@@ -101,26 +100,8 @@ export type RecentMember = {
 	deletions: number;
 	reviews: number;
 	comments: number;
-	/** Distinct repos the member committed to in the window (breadth award). */
+	/** Distinct repos the member committed to in the window. */
 	repos: number;
-};
-
-/** One repository's activity over the current vs previous rolling window, so the
- * "most active repos" list is a trailing-30d view with a vs-previous delta. */
-export type RecentRepo = {
-	owner: string;
-	repo: string;
-	current: WindowCounts;
-	previous: WindowCounts;
-};
-
-/** One day's headline counts (UTC), for the rolling sparklines that replace the
- * monthly-bucket sparklines beside the trailing-30d hero numbers. */
-export type DailyCount = {
-	day: string; // "YYYY-MM-DD"
-	created: number;
-	merged: number;
-	bugs: number;
 };
 
 export type MetricsResult = {
@@ -134,15 +115,14 @@ export type MetricsResult = {
 	workPattern: WorkPattern[];
 	/** Rolling last-30-days headline (aggregated from facts at read time). */
 	window30d?: Window30d;
-	/** Per-member trailing-30d activity for leaderboards. */
+	/** Per-member trailing-30d activity. */
 	recentMembers?: RecentMember[];
-	/** Per-repo trailing-30d activity (current vs previous window). */
-	recentRepos?: RecentRepo[];
-	/** Daily headline counts over the trailing window, for rolling sparklines. */
-	recentDaily?: DailyCount[];
 	/** Per-member work pattern over the trailing 30d (weekend/late-night/active
 	 * weeks), for the rolling burnout signal. */
 	recentWorkPattern?: WorkPattern[];
+	/** Number of month buckets the member series (authors, reviews, lines) cover,
+	 * counting the in-progress month on a rolling selection. */
+	memberBuckets?: number;
 	generatedAt: number;
 };
 

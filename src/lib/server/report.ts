@@ -156,5 +156,5 @@ export async function getReport(
 		shape.windowEndDay,
 		now.getTime(),
 	);
-	return { ...metrics, ...recent };
+	return { ...metrics, ...recent, memberBuckets: shape.memberMonths.length };
 }

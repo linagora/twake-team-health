@@ -7,11 +7,11 @@
 	import { metrics } from '$lib/client/metrics.svelte';
 	import { scope } from '$lib/client/scope.svelte';
 	import { exportPdf } from '$lib/client/print.svelte';
-	import { fmtNum, fmtMonth } from '$lib/utils';
-	import { monthKeyOf } from '$lib/months';
+	import { fmtNum, fmtMonth, pluralize } from '$lib/utils';
+	import { monthKeyOf, addMonths } from '$lib/months';
 	import { ArrowUpRight, AlertCircle, GitBranch, Users, Activity, Loader2, FileDown, Zap, GitMerge, ShieldCheck, MessageSquare, Scale, Compass, Trophy } from '@lucide/svelte';
 	import Avatar from '$lib/components/Avatar.svelte';
-	import { computeAwards, computeAwardsFromRecent } from '$lib/awards';
+	import { computeAwards } from '$lib/awards';
 
 	let { data } = $props();
 
@@ -22,13 +22,7 @@
 	const team = $derived(scope.activeTeam ?? data.defaultTeams?.[0]);
 
 	// Playful per-member superlatives ("The Machine", etc.) for the standouts row.
-	// Rolling trailing-30d by default; monthly only as a stale-cache fallback.
-	const awards = $derived.by(() => {
-		if (!stats) return [];
-		const members = team?.members ?? [];
-		const recent = stats.recentMembers ?? [];
-		return recent.length ? computeAwardsFromRecent(recent, members) : computeAwards(stats, members);
-	});
+	const awards = $derived(stats ? computeAwards(stats, team?.members ?? []) : []);
 	const awardIcon: Record<string, typeof Zap> = {
 		commits: Zap,
 		merged: GitMerge,
@@ -38,11 +32,9 @@
 		breadth: Compass
 	};
 
-	// The report's buckets run through today; the in-progress month is real data.
-	// `allMonthly` keeps it for the bar chart, which renders it as a distinct
-	// month-to-date bar. `totalMonthly` drops it everywhere a partial month would
-	// be read as a whole one: the hero fallback and its month-over-month trends,
-	// and the sparklines that sit under those numbers.
+	// One entry per month of the selected period. On a rolling period the report
+	// adds the in-progress month as a last, partial bucket: it counts in the totals
+	// and is drawn as provisional by the sparklines and the bar chart.
 	const allMonthly = $derived.by(() => {
 		const byMonth = new Map<string, { created: number; merged: number; bugs: number; issues: number }>();
 		for (const r of stats?.repos ?? []) {
@@ -63,96 +55,55 @@
 		void allMonthly;
 		return monthKeyOf();
 	});
-	const totalMonthly = $derived(allMonthly.filter(([month]) => month < currentMonthKey));
+	const rolling = $derived(allMonthly.at(-1)?.[0] === currentMonthKey);
+	const periodMonths = $derived(allMonthly.length - (rolling ? 1 : 0));
 
-	const totals = $derived.by(() => {
-		const empty = { created: 0, merged: 0, bugs: 0, issues: 0 };
-		const last = totalMonthly.at(-1)?.[1] ?? empty;
-		const prev = totalMonthly.at(-2)?.[1] ?? empty;
-		const allTime = (stats?.repos ?? []).reduce(
-			(acc, r) => ({
-				created: acc.created + r.created,
-				merged: acc.merged + r.merged,
-				bugs: acc.bugs + r.bugs,
-				issues: acc.issues + r.issues
+	// Labels are built from the buckets on screen rather than from the scope bar,
+	// so while a newly picked period loads the old numbers keep their own label.
+	const rangeLabel = (n: number) => {
+		const last = allMonthly.at(-1)?.[0];
+		if (!last) return '';
+		if (rolling) return `last ${n} ${pluralize(n, 'month')}`;
+		return n === 1 ? fmtMonth(last) : `${fmtMonth(addMonths(last, -(n - 1)))} to ${fmtMonth(last)}`;
+	};
+	const periodLabel = $derived(rangeLabel(periodMonths));
+	// Member series cover the end of the period only (see memberWindow), so the
+	// leaderboards and awards name the shorter range they were computed over.
+	const memberLabel = $derived(
+		rangeLabel(stats?.memberBuckets ? stats.memberBuckets - (rolling ? 1 : 0) : periodMonths)
+	);
+	const partialHint = $derived(rolling ? 'plus this month so far' : undefined);
+
+	const totals = $derived(
+		allMonthly.reduce(
+			(acc, [, m]) => ({
+				created: acc.created + m.created,
+				merged: acc.merged + m.merged,
+				bugs: acc.bugs + m.bugs,
+				issues: acc.issues + m.issues
 			}),
-			{ ...empty }
-		);
-		const trend = (cur: number, p: number) => (p === 0 ? 0 : ((cur - p) / p) * 100);
-		return {
-			last,
-			allTime,
-			trends: {
-				created: trend(last.created, prev.created),
-				merged: trend(last.merged, prev.merged),
-				bugs: trend(last.bugs, prev.bugs)
-			}
-		};
-	});
+			{ created: 0, merged: 0, bugs: 0, issues: 0 }
+		)
+	);
 
-	// Hero headline: the rolling last-30-days window, aggregated server-side from
-	// facts. It always spans a full 30 days, so it never cliffs to ~0 on the 1st
-	// the way an in-progress calendar month does. Falls back to the last complete
-	// month's totals only when a (stale-cached) result predates the window field.
-	const win = $derived(stats?.window30d ?? null);
-	const hasWindow = $derived(!!win && win.computedAt !== null);
+	const mergedSpark = $derived(allMonthly.map(([, v]) => v.merged));
+	const createdSpark = $derived(allMonthly.map(([, v]) => v.created));
+	const bugSpark = $derived(allMonthly.map(([, v]) => v.bugs));
 
-	const hero = $derived.by(() => {
-		const trend = (cur: number, p: number) => (p === 0 ? 0 : ((cur - p) / p) * 100);
-		if (win && hasWindow) {
-			const c = win.current;
-			const p = win.previous;
-			return {
-				merged: c.merged,
-				created: c.created,
-				bugs: c.bugs,
-				trends: { merged: trend(c.merged, p.merged), created: trend(c.created, p.created), bugs: trend(c.bugs, p.bugs) }
-			};
-		}
-		return { merged: totals.last.merged, created: totals.last.created, bugs: totals.last.bugs, trends: totals.trends };
-	});
-	const heroPeriod = $derived(hasWindow ? 'last 30 days' : 'last month');
-	const heroHint = $derived(hasWindow ? 'vs. previous 30 days' : 'vs. previous month');
-
-	// Sparklines: rolling daily series over the trailing window (falls back to the
-	// monthly buckets only for a stale-cached result without the daily field).
-	// `recentDaily` and `window30d` are missing together, so the fallback fires in
-	// exactly the case where the number above the line is `totals.last`, labelled
-	// "last month", so the line has to end on that same complete month or the tile
-	// contradicts its own sparkline. Marking a partial tail would not reconcile the
-	// two: the headline figure itself is last month's.
-	const daily = $derived(stats?.recentDaily ?? []);
-	const mergedSpark = $derived(daily.length ? daily.map((d) => d.merged) : totalMonthly.map(([, v]) => v.merged));
-	const createdSpark = $derived(daily.length ? daily.map((d) => d.created) : totalMonthly.map(([, v]) => v.created));
-	const bugSpark = $derived(daily.length ? daily.map((d) => d.bugs) : totalMonthly.map(([, v]) => v.bugs));
-
-	// Most active repositories over the trailing 30 days, with a vs-previous-30d
-	// delta on merges. Falls back to monthly window sums for a stale-cached result.
 	const topRepos = $derived.by(() => {
-		const recent = stats?.recentRepos ?? [];
-		if (recent.length) {
-			return recent
-				.map((r) => ({
-					repo: `${r.owner}/${r.repo}`,
-					merged: r.current.merged,
-					created: r.current.created,
-					bugs: r.current.bugs,
-					delta: r.current.merged - r.previous.merged
-				}))
-				.filter((r) => r.merged > 0 || r.created > 0 || r.bugs > 0)
-				.sort((a, b) => b.merged - a.merged)
-				.slice(0, 6);
-		}
-		const byRepo = new Map<string, { repo: string; merged: number; created: number; bugs: number; delta: number }>();
+		const byRepo = new Map<string, { repo: string; merged: number; created: number; bugs: number }>();
 		for (const r of stats?.repos ?? []) {
 			const k = `${r.owner}/${r.repo}`;
-			const e = byRepo.get(k) ?? { repo: k, merged: 0, created: 0, bugs: 0, delta: 0 };
+			const e = byRepo.get(k) ?? { repo: k, merged: 0, created: 0, bugs: 0 };
 			e.merged += r.merged;
 			e.created += r.created;
 			e.bugs += r.bugs;
 			byRepo.set(k, e);
 		}
-		return [...byRepo.values()].sort((a, b) => b.merged - a.merged).slice(0, 6);
+		return [...byRepo.values()]
+			.filter((r) => r.merged > 0 || r.created > 0 || r.bugs > 0)
+			.sort((a, b) => b.merged - a.merged)
+			.slice(0, 6);
 	});
 
 	// Map GitHub login -> the team member's display name (case-insensitive).
@@ -161,42 +112,30 @@
 
 	// Every team member, with their commit count (0 if none), ranked — not capped.
 	const topAuthors = $derived.by(() => {
-		// Rolling last-30d activity, so the board never resets at a month boundary.
-		// Falls back to window sums only for a stale-cached result without the field.
-		const recent = new Map((stats?.recentMembers ?? []).map((r) => [r.login.toLowerCase(), r]));
 		const byAuthor = new Map<string, number>();
-		if (recent.size === 0) {
-			for (const a of stats?.authors ?? []) {
-				const k = a.author.toLowerCase();
-				byAuthor.set(k, (byAuthor.get(k) ?? 0) + a.commits);
-			}
+		for (const a of stats?.authors ?? []) {
+			const k = a.author.toLowerCase();
+			byAuthor.set(k, (byAuthor.get(k) ?? 0) + a.commits);
 		}
 		return (team?.members ?? [])
-			.map((m) => {
-				const k = m.login.toLowerCase();
-				const commits = recent.size ? (recent.get(k)?.commits ?? 0) : (byAuthor.get(k) ?? 0);
-				return [m.login, commits] as [string, number];
-			})
+			.map((m) => [m.login, byAuthor.get(m.login.toLowerCase()) ?? 0] as [string, number])
 			.sort((a, b) => b[1] - a[1]);
 	});
 
-	// Every team member's lines added/removed (merged PRs, last 30 days), ranked.
+	// Every team member's lines added/removed by their merged PRs, ranked.
 	const topLines = $derived.by(() => {
-		const recent = new Map((stats?.recentMembers ?? []).map((r) => [r.login.toLowerCase(), r]));
 		const byLogin = new Map(
 			(stats?.linesByAuthor ?? []).map((l) => [l.author.toLowerCase(), l])
 		);
 		return (team?.members ?? [])
 			.map((m) => {
-				const l = recent.size ? recent.get(m.login.toLowerCase()) : byLogin.get(m.login.toLowerCase());
+				const l = byLogin.get(m.login.toLowerCase());
 				const additions = l?.additions ?? 0;
 				const deletions = l?.deletions ?? 0;
 				return { author: m.login, additions, deletions, total: additions + deletions };
 			})
 			.sort((a, b) => b.total - a.total);
 	});
-
-	const hasRecent = $derived((stats?.recentMembers ?? []).length > 0);
 
 	const lastRun = $derived(
 		stats?.generatedAt
@@ -255,22 +194,25 @@
 		<!-- Hero stats -->
 		<section class="mb-14 grid grid-cols-12 gap-x-6 gap-y-8 sm:gap-x-8 sm:gap-y-10">
 			<div class="col-span-12 md:col-span-5">
-				<Stat label="PRs merged · {heroPeriod}" value={hero.merged} trend={hero.trends.merged} hint={heroHint} size="lg" />
-				<div class="mt-6"><MiniAreaChart values={mergedSpark} width={300} height={48} /></div>
+				<Stat label="PRs merged · {periodLabel}" value={totals.merged} hint={partialHint} size="lg" />
+				{#if allMonthly.length > 1}
+					<div class="mt-6"><MiniAreaChart values={mergedSpark} width={300} height={48} partialLast={rolling} /></div>
+				{/if}
 			</div>
 			<div class="col-span-6 md:col-span-3 md:border-l md:border-[var(--color-ink-300)] md:pl-8">
-				<Stat label="PRs opened" value={hero.created} trend={hero.trends.created} size="md" />
-				<div class="mt-5"><MiniAreaChart values={createdSpark} width={180} height={36} stroke="var(--color-info)" /></div>
+				<Stat label="PRs opened" value={totals.created} size="md" />
+				{#if allMonthly.length > 1}
+					<div class="mt-5"><MiniAreaChart values={createdSpark} width={180} height={36} stroke="var(--color-info)" partialLast={rolling} /></div>
+				{/if}
 			</div>
 			<div class="col-span-6 md:col-span-2 md:border-l md:border-[var(--color-ink-300)] md:pl-8">
-				<Stat label="Bugs raised" value={hero.bugs} trend={hero.trends.bugs} size="md" />
-				<div class="mt-5"><MiniAreaChart values={bugSpark} width={140} height={36} stroke="var(--color-negative)" /></div>
+				<Stat label="Bugs raised" value={totals.bugs} size="md" />
+				{#if allMonthly.length > 1}
+					<div class="mt-5"><MiniAreaChart values={bugSpark} width={140} height={36} stroke="var(--color-negative)" partialLast={rolling} /></div>
+				{/if}
 			</div>
 			<div class="col-span-12 md:col-span-2 md:border-l md:border-[var(--color-ink-300)] md:pl-8">
-				<Stat label={`Window · ${scope.months}m`} value={fmtNum(totals.allTime.merged)} unit="merged" size="md" />
-				<div class="mt-3 text-xs text-[var(--color-ink-700)]">
-					<span class="font-mono tabular text-[var(--color-ink-900)]">{fmtNum(totals.allTime.created)}</span> created total
-				</div>
+				<Stat label="Issues opened" value={totals.issues} size="md" />
 			</div>
 		</section>
 
@@ -278,7 +220,7 @@
 		<section class="mb-14">
 			<div class="mb-6 flex items-baseline justify-between">
 				<div>
-					<div class="eyebrow mb-2">Most active repositories · last 30 days</div>
+					<div class="eyebrow mb-2">Most active repositories · {periodLabel}</div>
 					<h2 class="font-display text-[1.75rem] leading-none tracking-tight">Where the shipping happens</h2>
 				</div>
 				<a href="/charts" class="text-xs text-[var(--color-ink-700)] hover:text-[var(--color-brand)] inline-flex items-center gap-1">
@@ -295,7 +237,7 @@
 						</div>
 						<div class="text-right">
 							<div class="font-display tabular text-2xl leading-none text-[var(--color-ink-950)]">{r.merged}</div>
-							<div class="eyebrow mt-1.5">merged{#if r.delta !== 0}<span class="ml-1 {r.delta > 0 ? 'text-[var(--color-positive)]' : 'text-[var(--color-negative)]'}">{r.delta > 0 ? '+' : '−'}{Math.abs(r.delta)}</span>{/if}</div>
+							<div class="eyebrow mt-1.5">merged</div>
 						</div>
 					</div>
 				{:else}
@@ -308,7 +250,7 @@
 		<section class="grid grid-cols-1 gap-8 lg:grid-cols-2">
 			<div>
 				<div class="mb-6">
-					<div class="eyebrow mb-2">Commit leaderboard · {hasRecent ? 'last 30 days' : `last ${scope.memberMonths}m`}</div>
+					<div class="eyebrow mb-2">Commit leaderboard · {memberLabel}</div>
 					<h2 class="font-display text-[1.75rem] leading-none tracking-tight">Who's pushing the code</h2>
 				</div>
 				<Card.Root class="p-6 shadow-sm">
@@ -338,7 +280,7 @@
 
 			<div>
 				<div class="mb-6">
-					<div class="eyebrow mb-2">Lines of code · merged PRs · {hasRecent ? 'last 30 days' : `last ${scope.memberMonths}m`}</div>
+					<div class="eyebrow mb-2">Lines of code · merged PRs · {memberLabel}</div>
 					<h2 class="font-display text-[1.75rem] leading-none tracking-tight">Who's changing the most</h2>
 				</div>
 				<Card.Root class="p-6 shadow-sm">
@@ -378,7 +320,7 @@
 					<div class="eyebrow mb-2">Standouts</div>
 					<h2 class="font-display text-[1.75rem] leading-none tracking-tight">The MVPs.</h2>
 					<p class="mt-2 max-w-xl text-sm text-[var(--color-ink-600)]">
-						Who led the pack over the last 30 days, one trophy per stat.
+						Who led the pack over {memberLabel}, one trophy per stat.
 					</p>
 				</div>
 				<div class="grid grid-cols-2 gap-4 sm:grid-cols-3">
@@ -413,11 +355,10 @@
 			{@const maxBar = Math.max(...allMonthly.map(([, v]) => v.merged), 1)}
 			<section class="mt-16">
 				<div class="mb-6">
-					<div class="eyebrow mb-2">Historical trend · merged per month · last {scope.months}m</div>
+					<div class="eyebrow mb-2">Merged per month · {periodLabel}</div>
 					<h2 class="font-display text-[1.75rem] leading-none tracking-tight">Merged PRs, month by month</h2>
 					<p class="mt-2 max-w-xl text-sm text-[var(--color-ink-600)]">
-						Long-range history for context. Each bar is the number of pull requests the team merged that month;
-						the dimmed last bar is the current month so far. Current-state numbers above are a rolling 30-day view.
+						Each bar is the number of pull requests the team merged that month{rolling ? '; the dimmed last bar is the current month so far' : ''}.
 					</p>
 				</div>
 				<Card.Root class="p-8 shadow-sm">
