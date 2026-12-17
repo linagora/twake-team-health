@@ -1,8 +1,6 @@
 // Playful "MVP" superlatives for the Overview: the standout member for each of a
-// handful of engineering stats. Pure and unit-tested. Two entry points share the
-// same award definitions: `computeAwards` (calendar-month metrics) and
-// `computeAwardsFromRecent` (rolling trailing-30d snapshot, the default).
-import type { MetricsResult, Member, RecentMember } from './server/github/types';
+// handful of engineering stats. Pure and unit-tested.
+import type { MetricsResult, Member } from './server/github/types';
 import { fmtNum } from './utils';
 
 export type Award = {
@@ -68,8 +66,7 @@ function buildAwards(memberByLc: Map<string, Member>, maps: StatMaps): Award[] {
 	return out;
 }
 
-/** Standouts from the calendar-month metrics (used as a fallback when a
- * stale-cached result has no rolling snapshot). */
+/** Standouts over the report's member window. */
 export function computeAwards(metrics: MetricsResult, members: Member[]): Award[] {
 	const memberByLc = new Map(members.map((m) => [lc(m.login), m]));
 	const maps = emptyMaps();
@@ -93,24 +90,5 @@ export function computeAwards(metrics: MetricsResult, members: Member[]): Award[
 		(repoSets.get(k) ?? repoSets.set(k, new Set()).get(k)!).add(c.repo);
 	}
 	for (const [k, s] of repoSets) maps.breadth.set(k, s.size);
-	return buildAwards(memberByLc, maps);
-}
-
-/** Standouts from the rolling trailing-30d snapshot: the default, so the trophies
- * reflect the last 30 days rather than a 12-month window. */
-export function computeAwardsFromRecent(recent: RecentMember[], members: Member[]): Award[] {
-	const memberByLc = new Map(members.map((m) => [lc(m.login), m]));
-	const maps = emptyMaps();
-	for (const r of recent) {
-		const k = lc(r.login);
-		if (!memberByLc.has(k)) continue;
-		if (r.commits > 0) maps.commits.set(k, r.commits);
-		if (r.mergedPrs > 0) maps.merged.set(k, r.mergedPrs);
-		if (r.reviews > 0) maps.reviews.set(k, r.reviews);
-		if (r.comments > 0) maps.comments.set(k, r.comments);
-		const lines = r.additions + r.deletions;
-		if (lines > 0) maps.lines.set(k, lines);
-		if (r.repos > 0) maps.breadth.set(k, r.repos);
-	}
 	return buildAwards(memberByLc, maps);
 }
