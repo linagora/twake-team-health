@@ -120,6 +120,9 @@ export type MetricsResult = {
 	/** Per-member work pattern over the trailing 30d (weekend/late-night/active
 	 * weeks), for the rolling burnout signal. */
 	recentWorkPattern?: WorkPattern[];
+	/** Number of month buckets the member series (authors, reviews, lines) cover,
+	 * counting the in-progress month on a rolling selection. */
+	memberBuckets?: number;
 	generatedAt: number;
 };
 

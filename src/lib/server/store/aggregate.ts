@@ -306,9 +306,9 @@ export function aggregateRecent(
 		}
 		return r;
 	};
-	// Distinct repos each member committed to in the current window (breadth award),
-	// plus the local-time work pattern (weekend / late-night / active weeks) that
-	// feeds the rolling burnout signal.
+	// Distinct repos each member committed to in the current window, plus the
+	// local-time work pattern (weekend / late-night / active weeks) that feeds
+	// the rolling burnout signal.
 	const reposByMember = new Map<string, Set<string>>();
 	type WP = { commits: number; weekend: number; lateNight: number; weeks: Set<number> };
 	const wpByMember = new Map<string, WP>();

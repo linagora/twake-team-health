@@ -70,7 +70,7 @@
 	// Member series cover the end of the period only (see memberWindow), so the
 	// leaderboards and awards name the shorter range they were computed over.
 	const memberLabel = $derived(
-		rangeLabel(Math.min(scope.initialized ? scope.memberMonths : data.defaults.memberMonths, periodMonths))
+		rangeLabel(stats?.memberBuckets ? stats.memberBuckets - (rolling ? 1 : 0) : periodMonths)
 	);
 	const partialHint = $derived(rolling ? 'plus this month so far' : undefined);
 
